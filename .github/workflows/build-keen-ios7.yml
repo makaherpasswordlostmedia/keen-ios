@@ -1,0 +1,1213 @@
+name: Keen 1 iOS 7 (armv7) .ipa + .deb
+
+# ONE self-contained file: drop it into .github/workflows/ of the keen-clone repo (the one with src/engine.c).
+# The whole iOS port (ios/ folder) is written by the step below. Unsigned .ipa/.deb (jailbreak or re-sign).
+# Game data is NOT included: copy KEEN1.EXE + *.CK1 into the app's Documents/keen1.
+
+on:
+  push:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      THEOS: ${{ github.workspace }}/theos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg build-essential perl curl ca-certificates \
+                                  zip unzip xz-utils bzip2 git fakeroot make patch python3
+
+      - name: Install Theos + iOS cross toolchain
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/toolchain/linux/iphone"
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/download/main-update_3-eabca92/iOSToolchain-x86_64.tar.xz" -o /tmp/ios-toolchain.tar.xz
+          tar -xf /tmp/ios-toolchain.tar.xz -C "$THEOS/toolchain"
+          ls "$THEOS/toolchain/linux/iphone/bin" | head -20
+
+      - name: Install iPhoneOS 9.3 SDK
+        run: |
+          mkdir -p "$THEOS/sdks"
+          curl -fsSL -o /tmp/iphoneos9.3.sdk.tbz2 "https://raw.githubusercontent.com/Sn0wCooder/theos-sdks/master/iPhoneOS9.3.sdk.tbz2"
+          tar -xjf /tmp/iphoneos9.3.sdk.tbz2 -C "$THEOS/sdks"
+          ls "$THEOS/sdks"
+
+      - name: Remove clang module maps (SDK + toolchain)
+        run: find "$THEOS/sdks" "$THEOS/toolchain" \( -name 'module.map' -o -name 'module.modulemap' \) -print -delete | wc -l
+
+      - name: Write the iOS port (ios/)
+        run: |
+          set -e
+          ROOT=$(dirname "$(dirname "$(find . -path ./theos -prune -o -path '*/src/engine.c' -print | head -n1)")")
+          [ -f "$ROOT/src/kdata.c" ] || { echo 'Keen sources (src/engine.c, kdata.c) not found in repo'; exit 1; }
+          echo "KEEN_ROOT=$(cd "$ROOT" && pwd)" >> "$GITHUB_ENV"
+          cd "$ROOT"
+          mkdir -p ios
+          cat > 'ios/Makefile' <<'KEEN_EOF'
+          # Commander Keen 1 for 32-bit iOS 7+ (armv7, OpenGL ES 2.0) -- Theos application.
+          # Same toolchain approach as the BStone iOS 7 port: iPhoneOS 9.3 SDK, modern clang, deployment target 7.0.
+          #   export THEOS=~/theos ; make package   (in this directory, after tools/prepare.sh)
+          TARGET := iphone:clang:9.3:7.0
+          ARCHS = armv7
+          export USE_MODULES = 0
+
+          include $(THEOS)/makefiles/common.mk
+
+          APPLICATION_NAME = KeenIOS7
+
+          # gamesrc/ is created by tools/prepare.sh (copy of ../src without platform.c, main() renamed keen_main)
+          KeenIOS7_FILES = $(wildcard gamesrc/*.c) app/plat_core.c app/KeenApp.m
+
+          KEEN_WARN = -w -Wno-deprecated-declarations -Wno-unknown-warning-option -Wno-unused-command-line-argument \
+          	-Wno-error=deprecated-module-dot-map -Wno-deprecated-module-dot-map
+          KeenIOS7_CFLAGS = -O2 -std=gnu11 -fno-modules -DNDEBUG -DKEEN_IOS=1 -fno-strict-aliasing \
+          	-I$(THEOS_PROJECT_DIR)/gamesrc -I$(THEOS_PROJECT_DIR)/app $(KEEN_WARN)
+          KeenIOS7_OBJCFLAGS = -fobjc-arc
+          KeenIOS7_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore OpenGLES AudioToolbox AVFoundation
+          KeenIOS7_CODESIGN_FLAGS = -Sentitlements.plist
+
+          include $(THEOS_MAKE_PATH)/application.mk
+          KEEN_EOF
+          mkdir -p ios/Resources
+          cat > 'ios/Resources/Info.plist' <<'KEEN_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>CFBundleIdentifier</key><string>org.keenclone.ios7</string>
+          	<key>CFBundleName</key><string>Keen 1</string>
+          	<key>CFBundleDisplayName</key><string>Keen 1</string>
+          	<key>CFBundleExecutable</key><string>KeenIOS7</string>
+          	<key>CFBundleVersion</key><string>1.0</string>
+          	<key>CFBundleShortVersionString</key><string>1.0</string>
+          	<key>CFBundlePackageType</key><string>APPL</string>
+          	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+          	<key>MinimumOSVersion</key><string>7.0</string>
+          	<key>LSRequiresIPhoneOS</key><true/>
+          	<key>UIRequiredDeviceCapabilities</key><array><string>armv7</string><string>opengles-2</string></array>
+          	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+          	<key>UIStatusBarHidden</key><true/>
+          	<key>UIViewControllerBasedStatusBarAppearance</key><false/>
+          	<key>UIRequiresFullScreen</key><true/>
+          	<key>UISupportedInterfaceOrientations</key>
+          	<array><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationLandscapeLeft</string></array>
+          	<key>UISupportedInterfaceOrientations~ipad</key>
+          	<array><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationLandscapeLeft</string></array>
+          	<key>UIFileSharingEnabled</key><true/>
+          	<key>UIPrerenderedIcon</key><true/>
+          </dict>
+          </plist>
+          KEEN_EOF
+          mkdir -p ios
+          cat > 'ios/control' <<'KEEN_EOF'
+          Package: org.keenclone.ios7
+          Name: Commander Keen 1
+          Version: 1.0-ios7
+          Architecture: iphoneos-arm
+          Description: Commander Keen 1 (Marooned on Mars) source port for 32-bit iOS 7+ (armv7, OpenGL ES 2.0). Needs your own game files.
+          Maintainer: keen-clone iOS port
+          Section: Games
+          Depends: firmware (>= 7.0)
+          KEEN_EOF
+          mkdir -p ios
+          cat > 'ios/entitlements.plist' <<'KEEN_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          	<key>platform-application</key><true/>
+          	<key>get-task-allow</key><true/>
+          </dict></plist>
+          KEEN_EOF
+          mkdir -p ios/tools
+          cat > 'ios/tools/prepare.sh' <<'KEEN_EOF'
+          #!/bin/sh
+          # Builds ios/gamesrc from ../src: drops the SDL platform layer and turns main() into keen_main().
+          set -e
+          cd "$(dirname "$0")/.."
+          rm -rf gamesrc && mkdir gamesrc
+          cp ../src/*.c ../src/*.h gamesrc/
+          rm gamesrc/platform.c
+          sed -i 's/^int main(int argc, char \*\*argv)/int keen_main(int argc, char **argv)/' gamesrc/main.c
+          grep -q '^int keen_main' gamesrc/main.c || { echo "main() rename failed"; exit 1; }
+          # Optional bundled shareware data: put the extracted files into ios/Resources/data/
+          ls Resources/data >/dev/null 2>&1 && echo "bundling Resources/data" || true
+          KEEN_EOF
+          mkdir -p ios/app
+          cat > 'ios/app/ios_bridge.h' <<'KEEN_EOF'
+          /* Bridge between the portable platform core (plat_core.c) and the UIKit/GL/AudioQueue host (KeenApp.m). */
+          #ifndef IOS_BRIDGE_H
+          #define IOS_BRIDGE_H
+          #include <stdint.h>
+
+          #ifdef __cplusplus
+          extern "C" {
+          #endif
+
+          /* ---- implemented by KeenApp.m (host side), called from the game thread ---- */
+          int  ios_video_init(void);                                   /* create GL context + resources, 0 = ok */
+          void ios_video_present(const uint32_t *rgba, uint32_t border_rgba); /* 320x200 RGBA bytes, border colour (R,G,B in low bytes) */
+          void ios_wait_active(void);                                  /* blocks while the app is in the background */
+          int  ios_audio_init(int rate);                               /* 0 = ok */
+          void ios_audio_shutdown(void);
+
+          /* ---- implemented by plat_core.c, called from the host ---- */
+          void ios_key(int xt_scancode, int ascii, int down);          /* any thread */
+          void ios_release_all_keys(void);
+          void ios_time_skip(uint64_t ns);                             /* subtract time spent in the background */
+          void ios_audio_render(int16_t *out, int frames);             /* audio thread */
+
+          /* ASCII -> XT scancode (0 if none); *shift set when the char needs shift. */
+          int  ios_ascii_to_xt(int ascii, int *shift);
+
+          #ifdef __cplusplus
+          }
+          #endif
+          #endif
+          KEEN_EOF
+          mkdir -p ios/app
+          cat > 'ios/app/plat_core.c' <<'KEEN_EOF'
+          /* Platform layer for iOS: implements platform.h without SDL.
+           * Video/audio output goes through ios_bridge.h; everything else (keys, timer,
+           * palette, PC speaker synthesis, 70 Hz pacing) is plain C and also builds on Linux
+           * (for syntax checks). */
+          #include "platform.h"
+          #include "ios_bridge.h"
+
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <time.h>
+          #ifdef __APPLE__
+          #include <mach/mach_time.h>
+          #endif
+
+          uint8_t screen[SCR_W * SCR_H];
+          volatile uint8_t keydown[128];
+          int snd_enabled = 1;
+
+          static uint32_t rgb[16];        /* RGBA bytes in memory order R,G,B,A (little-endian uint32 = A<<24|B<<16|G<<8|R) */
+          static uint32_t border_rgb;
+          static int video_ok, audio_ok;
+
+          /* ---------------- time ---------------- */
+          static uint64_t now_ns(void)
+          {
+          #ifdef __APPLE__
+              static mach_timebase_info_data_t tb;
+              if (!tb.denom)
+                  mach_timebase_info(&tb);
+              return mach_absolute_time() * tb.numer / tb.denom;
+          #else
+              struct timespec ts;
+              clock_gettime(CLOCK_MONOTONIC, &ts);
+              return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+          #endif
+          }
+
+          static void sleep_ns(uint64_t ns)
+          {
+              struct timespec ts;
+              ts.tv_sec = (time_t)(ns / 1000000000ull);
+              ts.tv_nsec = (long)(ns % 1000000000ull);
+              nanosleep(&ts, NULL);
+          }
+
+          static uint64_t base_ns;
+          static int64_t tick_adjust;
+
+          static int64_t raw_ticks(void)
+          {
+              return (int64_t)((double)(now_ns() - base_ns) * TICK_HZ / 1e9);
+          }
+
+          void ios_time_skip(uint64_t ns) { base_ns += ns; }
+
+          uint32_t plat_ticks(void) { return (uint32_t)(raw_ticks() + tick_adjust); }
+          void plat_set_ticks(uint32_t t) { tick_adjust = (int64_t)t - raw_ticks(); }
+          void plat_delay(int ms) { if (ms > 0) sleep_ns((uint64_t)ms * 1000000ull); }
+
+          /* ---------------- palette ---------------- */
+          static uint32_t ega_rgba(int v)
+          {
+              static const uint32_t cga[16] = {
+                  0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa,
+                  0x555555, 0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
+              };
+              uint32_t c = cga[(v & 7) | ((v & 0x10) >> 1)];
+              uint32_t r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+              return 0xff000000u | b << 16 | g << 8 | r;       /* bytes R,G,B,A in memory */
+          }
+
+          void plat_set_palette(const uint8_t regs[17])
+          {
+              for (int i = 0; i < 16; i++)
+                  rgb[i] = ega_rgba(regs[i]);
+              border_rgb = ega_rgba(regs[16]);
+          }
+
+          void plat_set_border(int v) { border_rgb = ega_rgba(v); }
+
+          /* ---------------- keyboard ---------------- */
+          #define KEYQ 32
+          static uint16_t keyq[KEYQ];
+          static int keyq_head, keyq_tail;
+          static pthread_mutex_t key_lock = PTHREAD_MUTEX_INITIALIZER;
+
+          static void push_key(uint16_t k)
+          {
+              /* The original ISR leaves only the latest key in the BIOS buffer. */
+              pthread_mutex_lock(&key_lock);
+              keyq_tail = 0;
+              keyq[0] = k;
+              keyq_head = 1;
+              pthread_mutex_unlock(&key_lock);
+          }
+
+          void ios_key(int sc, int ascii, int down)
+          {
+              if (sc <= 0 || sc >= 128)
+                  return;
+              if (down) {
+                  keydown[sc] = 1;
+                  push_key((uint16_t)(sc << 8 | (ascii & 0xff)));
+              } else {
+                  keydown[sc] = 0;
+              }
+          }
+
+          void ios_release_all_keys(void) { memset((void *)keydown, 0, sizeof keydown); }
+
+          int ios_ascii_to_xt(int c, int *shift)
+          {
+              static const char *rows[] = {"1234567890-=", "qwertyuiop[]", "asdfghjkl;'`", "zxcvbnm,./"};
+              static const int base[] = {0x02, 0x10, 0x1e, 0x2c};
+              static const char from[] = "!@#$%^&*()_+{}:\"~<>?";
+              static const char to[] = "1234567890-=[];'`,./";
+              *shift = 0;
+              if (c == ' ') return 0x39;
+              if (c == 13 || c == 10) return 0x1c;
+              if (c == 8) return 0x0e;
+              if (c == 27) return 0x01;
+              if (c == 9) return 0x0f;
+              if (c >= 'A' && c <= 'Z') { *shift = 1; c += 32; }
+              else if (c && strchr(from, c)) { *shift = 1; c = to[strchr(from, c) - from]; }
+              for (int r = 0; r < 4; r++) {
+                  const char *p = c ? strchr(rows[r], c) : NULL;
+                  if (p) return base[r] + (int)(p - rows[r]);
+              }
+              return 0;
+          }
+
+          void plat_pump(void) { ios_wait_active(); }
+
+          void plat_clear_keys(void)
+          {
+              plat_pump();
+              ios_release_all_keys();
+          }
+
+          int plat_bioskey(int peek)
+          {
+              plat_pump();
+              pthread_mutex_lock(&key_lock);
+              int k = 0;
+              if (keyq_head != keyq_tail) {
+                  k = keyq[keyq_tail];
+                  if (!peek)
+                      keyq_tail = (keyq_tail + 1) % KEYQ;
+              }
+              pthread_mutex_unlock(&key_lock);
+              return k;
+          }
+
+          /* ---------------- video ---------------- */
+          void plat_present(void)
+          {
+              static uint32_t frame[SCR_W * SCR_H];
+              if (!video_ok)
+                  return;
+              for (int i = 0; i < SCR_W * SCR_H; i++)
+                  frame[i] = rgb[screen[i] & 15];
+              ios_video_present(frame, border_rgb);
+          }
+
+          void plat_vsync(int n)
+          {
+              static uint64_t last;
+              const uint64_t period = 1000000000ull / 70;
+              while (n-- > 0) {
+                  plat_pump();
+                  plat_present();
+                  uint64_t now = now_ns();
+                  if (last == 0 || now - last > period * 4)
+                      last = now;
+                  uint64_t target = last + period;
+                  if (now < target)
+                      sleep_ns(target - now);
+                  last = target;
+              }
+          }
+
+          /* ---------------- PC speaker ---------------- */
+          #define AUDIO_RATE 48000
+          static const uint8_t *snd_data;
+          static long snd_len;
+          static pthread_mutex_t snd_lock = PTHREAD_MUTEX_INITIALIZER;
+          static volatile long snd_pos;
+          static volatile int snd_prio;
+          static double tick_phase, tone_phase, tone_step;
+
+          static void timer_tick(void)
+          {
+              if (snd_pos) {
+                  uint16_t w = snd_data[snd_pos] | snd_data[snd_pos + 1] << 8;
+                  snd_pos += 2;
+                  if (w == 0xffff) {
+                      snd_pos = 0;
+                      snd_prio = 0;
+                      tone_step = 0;
+                      return;
+                  }
+                  if (w != 0 && snd_enabled) {
+                      tone_step = (1193182.0 / w) / AUDIO_RATE;
+                      return;
+                  }
+              }
+              tone_step = 0;
+          }
+
+          void ios_audio_render(int16_t *out, int n)
+          {
+              const double tick_step = TICK_HZ / AUDIO_RATE;
+              pthread_mutex_lock(&snd_lock);
+              for (int i = 0; i < n; i++) {
+                  tick_phase += tick_step;
+                  if (tick_phase >= 1.0) {
+                      tick_phase -= 1.0;
+                      timer_tick();
+                  }
+                  int16_t v = 0;
+                  if (tone_step > 0) {
+                      tone_phase += tone_step;
+                      if (tone_phase >= 1.0)
+                          tone_phase -= (int)tone_phase;
+                      v = tone_phase < 0.5 ? 3000 : -3000;
+                  }
+                  out[i] = v;
+              }
+              pthread_mutex_unlock(&snd_lock);
+          }
+
+          void snd_load(const uint8_t *data, long len) { snd_data = data; snd_len = len; }
+
+          void snd_play(int num)
+          {
+              if (!snd_data || num * 16 + 3 >= snd_len)
+                  return;
+              const uint8_t *e = snd_data + num * 16;
+              int prio = e[2];
+              pthread_mutex_lock(&snd_lock);
+              if (prio >= snd_prio) {
+                  snd_prio = prio;
+                  snd_pos = e[0] | e[1] << 8;
+              }
+              pthread_mutex_unlock(&snd_lock);
+          }
+
+          void snd_stop(void)
+          {
+              pthread_mutex_lock(&snd_lock);
+              snd_pos = 0;
+              snd_prio = 0;
+              tone_step = 0;
+              pthread_mutex_unlock(&snd_lock);
+          }
+
+          int snd_busy(void) { return snd_pos != 0; }
+
+          void snd_wait(void)
+          {
+              while (snd_busy() && audio_ok)
+                  plat_vsync(1);
+          }
+
+          /* ---------------- init / shutdown ---------------- */
+          int plat_init(int scale, int fullscreen)
+          {
+              (void)scale; (void)fullscreen;
+              base_ns = now_ns();
+              if (ios_video_init() != 0) {
+                  fprintf(stderr, "keen: GL init failed\n");
+                  return -1;
+              }
+              video_ok = 1;
+              audio_ok = ios_audio_init(AUDIO_RATE) == 0;
+              return 0;
+          }
+
+          void plat_shutdown(void)
+          {
+              if (audio_ok)
+                  ios_audio_shutdown();
+              audio_ok = 0;
+          }
+          KEEN_EOF
+          mkdir -p ios/app
+          cat > 'ios/app/KeenApp.m' <<'KEEN_EOF'
+          // KeenApp.m -- iOS 7 (armv7) host for the Commander Keen 1 port:
+          //   UIKit app + GL ES 2.0 video (EAGL) + AudioQueue (PC speaker) + on-screen touch controls.
+          // The game itself runs on its own thread (it is written as blocking DOS-style loops); the main
+          // thread only does UI. Everything GL happens on the game thread, as in the BStone iOS port.
+          #import <UIKit/UIKit.h>
+          #import <QuartzCore/QuartzCore.h>
+          #import <OpenGLES/ES2/gl.h>
+          #import <OpenGLES/ES2/glext.h>
+          #import <AudioToolbox/AudioToolbox.h>
+          #import <AVFoundation/AVFoundation.h>
+          #include <pthread.h>
+          #include <unistd.h>
+          #include <time.h>
+          #include <string.h>
+          #include <stdlib.h>
+          #include "ios_bridge.h"
+
+          extern int keen_main(int argc, char **argv);
+
+          // ------------------------------------------------------------------------------------------------
+          // Shared state
+          // ------------------------------------------------------------------------------------------------
+          static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+          static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+          static int g_active = 0;          // app is in the foreground (guarded by g_lock)
+          static int g_in_gl = 0;           // game thread is inside a GL section (guarded by g_lock)
+          static CAEAGLLayer *g_layer;      // set on the main thread before the game thread starts
+          static volatile int g_layout_gen = 1;
+          static CFTimeInterval g_resign_time;
+
+          void ios_wait_active(void)
+          {
+              pthread_mutex_lock(&g_lock);
+              while (!g_active)
+                  pthread_cond_wait(&g_cond, &g_lock);
+              pthread_mutex_unlock(&g_lock);
+          }
+
+          static void Host_SetActive(BOOL active)
+          {
+              pthread_mutex_lock(&g_lock);
+              g_active = active ? 1 : 0;
+              if (!active) {
+                  // Wait (max 300 ms) until the game thread has left its GL section: GL calls in the
+                  // background kill the app on iOS.
+                  struct timespec ts;
+                  clock_gettime(CLOCK_REALTIME, &ts);
+                  ts.tv_nsec += 300 * 1000000;
+                  if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+                  while (g_in_gl) {
+                      if (pthread_cond_timedwait(&g_cond, &g_lock, &ts) != 0)
+                          break;
+                  }
+              }
+              pthread_cond_broadcast(&g_cond);
+              pthread_mutex_unlock(&g_lock);
+          }
+
+          // ------------------------------------------------------------------------------------------------
+          // Video: GL ES 2.0, 320x200 RGBA texture drawn into a centered 4:3 viewport
+          // ------------------------------------------------------------------------------------------------
+          static EAGLContext *g_ctx;
+          static GLuint g_fbo, g_rb, g_prog, g_tex;
+          static GLint g_rbw, g_rbh, g_applied_gen;
+
+          static GLuint MakeShader(GLenum type, const char *src)
+          {
+              GLuint sh = glCreateShader(type);
+              glShaderSource(sh, 1, &src, NULL);
+              glCompileShader(sh);
+              GLint ok = 0;
+              glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+              if (!ok) {
+                  char log[512];
+                  glGetShaderInfoLog(sh, sizeof log, NULL, log);
+                  NSLog(@"keen: shader error: %s", log);
+                  return 0;
+              }
+              return sh;
+          }
+
+          static void ApplyLayerSize(void)
+          {
+              glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+              glBindRenderbuffer(GL_RENDERBUFFER, g_rb);
+              [g_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:g_layer];
+              glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_rb);
+              glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &g_rbw);
+              glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &g_rbh);
+              g_applied_gen = g_layout_gen;
+          }
+
+          int ios_video_init(void)
+          {
+              ios_wait_active();
+              while (!g_layer)
+                  usleep(10000);
+
+              g_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+              if (!g_ctx || ![EAGLContext setCurrentContext:g_ctx])
+                  return -1;
+
+              const char *vs =
+                  "attribute vec2 a_pos; attribute vec2 a_uv; varying vec2 v_uv;\n"
+                  "void main() { gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv; }\n";
+              const char *fs =
+                  "precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex;\n"
+                  "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n";
+              GLuint v = MakeShader(GL_VERTEX_SHADER, vs), f = MakeShader(GL_FRAGMENT_SHADER, fs);
+              if (!v || !f)
+                  return -2;
+              g_prog = glCreateProgram();
+              glAttachShader(g_prog, v);
+              glAttachShader(g_prog, f);
+              glBindAttribLocation(g_prog, 0, "a_pos");
+              glBindAttribLocation(g_prog, 1, "a_uv");
+              glLinkProgram(g_prog);
+              GLint ok = 0;
+              glGetProgramiv(g_prog, GL_LINK_STATUS, &ok);
+              if (!ok)
+                  return -3;
+              glUseProgram(g_prog);
+              glUniform1i(glGetUniformLocation(g_prog, "u_tex"), 0);
+
+              glGenTextures(1, &g_tex);
+              glBindTexture(GL_TEXTURE_2D, g_tex);
+              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+              glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 512, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+
+              glGenFramebuffers(1, &g_fbo);
+              glGenRenderbuffers(1, &g_rb);
+              ApplyLayerSize();
+              glDisable(GL_DEPTH_TEST);
+              glDisable(GL_BLEND);
+              return glGetError() == GL_NO_ERROR ? 0 : -4;
+          }
+
+          void ios_video_present(const uint32_t *rgba, uint32_t border)
+          {
+              ios_wait_active();
+              pthread_mutex_lock(&g_lock);
+              if (!g_active) { pthread_mutex_unlock(&g_lock); return; }
+              g_in_gl = 1;
+              pthread_mutex_unlock(&g_lock);
+
+              if (g_applied_gen != g_layout_gen)
+                  ApplyLayerSize();
+
+              glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+              glViewport(0, 0, g_rbw, g_rbh);
+              glClearColor((border & 0xff) / 255.0f, ((border >> 8) & 0xff) / 255.0f,
+                           ((border >> 16) & 0xff) / 255.0f, 1.0f);
+              glClear(GL_COLOR_BUFFER_BIT);
+
+              // The 320x200 picture is stretched to 4:3 (as on a CRT) and centered.
+              GLint vw = g_rbw, vh = g_rbw * 3 / 4;
+              if (vh > g_rbh) { vh = g_rbh; vw = g_rbh * 4 / 3; }
+              glViewport((g_rbw - vw) / 2, (g_rbh - vh) / 2, vw, vh);
+
+              glUseProgram(g_prog);
+              glActiveTexture(GL_TEXTURE0);
+              glBindTexture(GL_TEXTURE_2D, g_tex);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 320, 200, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+              static const GLfloat pos[] = {-1, 1, 1, 1, -1, -1, 1, -1};
+              static const GLfloat uv[] = {0, 0, 0.625f, 0, 0, 0.78125f, 0.625f, 0.78125f};
+              glEnableVertexAttribArray(0);
+              glEnableVertexAttribArray(1);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
+              glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+              glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+              glBindRenderbuffer(GL_RENDERBUFFER, g_rb);
+              [g_ctx presentRenderbuffer:GL_RENDERBUFFER];
+              glFinish();   // leave nothing queued: the app may be backgrounded right after this frame
+
+              pthread_mutex_lock(&g_lock);
+              g_in_gl = 0;
+              pthread_cond_broadcast(&g_cond);
+              pthread_mutex_unlock(&g_lock);
+          }
+
+          // ------------------------------------------------------------------------------------------------
+          // Audio: AudioQueue, mono S16 @ 48 kHz (the PC speaker is synthesized in plat_core.c)
+          // ------------------------------------------------------------------------------------------------
+          enum { kABufs = 3, kAFrames = 1024 };
+          static AudioQueueRef g_aq;
+          static AudioQueueBufferRef g_abuf[kABufs];
+          static BOOL g_a_running, g_a_suspended;
+
+          static void AFill(AudioQueueBufferRef b)
+          {
+              b->mAudioDataByteSize = kAFrames * sizeof(int16_t);
+              ios_audio_render((int16_t *)b->mAudioData, kAFrames);
+          }
+
+          static void AOut(void *ud, AudioQueueRef q, AudioQueueBufferRef b)
+          {
+              AFill(b);
+              AudioQueueEnqueueBuffer(q, b, 0, NULL);
+          }
+
+          static BOOL AActivate(void)
+          {
+              AVAudioSession *s = [AVAudioSession sharedInstance];
+              NSError *err = nil;
+              [s setCategory:AVAudioSessionCategoryAmbient error:&err];
+              if (err) return NO;
+              [s setActive:YES error:&err];
+              return err == nil;
+          }
+
+          int ios_audio_init(int rate)
+          {
+              if (g_aq || !AActivate())
+                  return -1;
+              AudioStreamBasicDescription fmt;
+              memset(&fmt, 0, sizeof fmt);
+              fmt.mSampleRate = rate;
+              fmt.mFormatID = kAudioFormatLinearPCM;
+              fmt.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+              fmt.mBitsPerChannel = 16;
+              fmt.mChannelsPerFrame = 1;
+              fmt.mBytesPerFrame = 2;
+              fmt.mFramesPerPacket = 1;
+              fmt.mBytesPerPacket = 2;
+              if (AudioQueueNewOutput(&fmt, AOut, NULL, NULL, NULL, 0, &g_aq) != noErr) {
+                  g_aq = NULL;
+                  return -2;
+              }
+              for (int i = 0; i < kABufs; i++) {
+                  AudioQueueAllocateBuffer(g_aq, kAFrames * sizeof(int16_t), &g_abuf[i]);
+                  AFill(g_abuf[i]);
+                  AudioQueueEnqueueBuffer(g_aq, g_abuf[i], 0, NULL);
+              }
+              if (!g_a_suspended && AudioQueueStart(g_aq, NULL) == noErr)
+                  g_a_running = YES;
+              return 0;
+          }
+
+          void ios_audio_shutdown(void)
+          {
+              AudioQueueRef q = g_aq;
+              g_aq = NULL;
+              g_a_running = NO;
+              if (q) {
+                  AudioQueueStop(q, true);
+                  AudioQueueDispose(q, true);
+              }
+          }
+
+          static void Audio_SetSuspended(BOOL suspended)
+          {
+              g_a_suspended = suspended;
+              if (!g_aq) return;
+              if (suspended && g_a_running) {
+                  AudioQueuePause(g_aq);
+                  g_a_running = NO;
+              } else if (!suspended) {
+                  AActivate();
+                  if (!g_a_running && AudioQueueStart(g_aq, NULL) == noErr)
+                      g_a_running = YES;
+              }
+          }
+
+          // ------------------------------------------------------------------------------------------------
+          // Touch controls
+          // ------------------------------------------------------------------------------------------------
+          typedef enum { K_KEY, K_MENU, K_KBD } BtnKind;
+          typedef struct {
+              CGRect r;
+              const char *label;
+              int sc0, sc1;        // XT scancodes held while pressed (sc1 = 0 if unused)
+              BtnKind kind;
+              BOOL round;
+              BOOL extra;          // only shown when the extra row is expanded
+          } Btn;
+
+          enum { B_JUMP, B_POGO, B_FIRE, B_ESC, B_ENTER, B_SPACE, B_MORE,
+                 B_F1, B_F2, B_F3, B_F5, B_Y, B_N, B_KBD, B_COUNT };
+
+          static int KeyAscii(int sc)
+          {
+              switch (sc) {
+              case 0x01: return 27;
+              case 0x1c: return 13;
+              case 0x39: return ' ';
+              case 0x15: return 'y';
+              case 0x31: return 'n';
+              default: return 0;
+              }
+          }
+
+          @interface KeenOverlay : UIView
+          @property (nonatomic, copy) void (^onKeyboard)(void);
+          @end
+
+          @implementation KeenOverlay {
+              Btn _b[B_COUNT];
+              CGPoint _padC;
+              CGFloat _padR;
+              BOOL _more;
+              uint32_t _mask;            // pressed buttons (bit per Btn)
+              uint8_t _padKeys[4];       // up, down, left, right currently held by the pad
+              uint8_t _down[128];        // key state we have sent to the game
+              CFTimeInterval _since[128];
+              NSTimer *_repeat;
+          }
+
+          static const int kUp = 0x48, kDown = 0x50, kLeft = 0x4b, kRight = 0x4d;
+
+          - (instancetype)initWithFrame:(CGRect)f
+          {
+              if ((self = [super initWithFrame:f])) {
+                  self.multipleTouchEnabled = YES;
+                  self.opaque = NO;
+                  self.backgroundColor = [UIColor clearColor];
+                  self.contentMode = UIViewContentModeRedraw;
+                  _repeat = [NSTimer scheduledTimerWithTimeInterval:0.08 target:self selector:@selector(repeatTick) userInfo:nil repeats:YES];
+              }
+              return self;
+          }
+
+          - (void)layoutSubviews
+          {
+              [super layoutSubviews];
+              CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+              CGFloat S = MIN(H * 0.52, 190), m = 14;
+              _padR = S / 2;
+              _padC = CGPointMake(m + _padR + 4, H - m - _padR);
+
+              CGFloat R = S * 0.27;
+              CGPoint jump = CGPointMake(W - m - R - 4, H - m - R - 6);
+              CGPoint pogo = CGPointMake(jump.x - R * 2.25, jump.y + R * 0.15);
+              CGPoint fire = CGPointMake(jump.x - R * 1.15, jump.y - R * 2.15);
+              #define CIRC(P) CGRectMake((P).x - R, (P).y - R, 2 * R, 2 * R)
+              _b[B_JUMP] = (Btn){CIRC(jump), "JUMP", 0x1d, 0, K_KEY, YES, NO};
+              _b[B_POGO] = (Btn){CIRC(pogo), "POGO", 0x38, 0, K_KEY, YES, NO};
+              _b[B_FIRE] = (Btn){CIRC(fire), "FIRE", 0x1d, 0x38, K_KEY, YES, NO};
+
+              CGFloat w = 40, h = 28, g = 4, top = 6;
+              _b[B_ESC]   = (Btn){CGRectMake(6, top, w, h), "ESC", 0x01, 0, K_KEY, NO, NO};
+              _b[B_ENTER] = (Btn){CGRectMake(6 + (w + g), top, w, h), "ENT", 0x1c, 0, K_KEY, NO, NO};
+              _b[B_SPACE] = (Btn){CGRectMake(6 + 2 * (w + g), top, w, h), "STAT", 0x39, 0, K_KEY, NO, NO};
+              _b[B_MORE]  = (Btn){CGRectMake(W - 6 - w, top, w, h), "...", 0, 0, K_MENU, NO, NO};
+              const char *names[] = {"F1", "F2", "F3", "F5", "Y", "N", "ABC"};
+              int scs[] = {0x3b, 0x3c, 0x3d, 0x3f, 0x15, 0x31, 0};
+              for (int i = 0; i < 7; i++) {
+                  CGRect r = CGRectMake(W - 6 - w - (7 - i) * (w + g), top, w, h);
+                  r.origin.y = top + h + g;
+                  r.origin.x = W - 6 - (7 - i) * (w + g) + g;
+                  _b[B_F1 + i] = (Btn){r, names[i], scs[i], 0, i == 6 ? K_KBD : K_KEY, NO, YES};
+              }
+              [self setNeedsDisplay];
+          }
+
+          - (void)drawRect:(CGRect)rect
+          {
+              CGContextRef c = UIGraphicsGetCurrentContext();
+              NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+              ps.alignment = NSTextAlignmentCenter;
+              NSDictionary *attr = @{NSFontAttributeName: [UIFont boldSystemFontOfSize:11],
+                                     NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.75],
+                                     NSParagraphStyleAttributeName: ps};
+
+              // D-pad: ring + four arrows, lit when held.
+              CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:1 alpha:0.35].CGColor);
+              CGContextSetLineWidth(c, 2);
+              CGContextStrokeEllipseInRect(c, CGRectMake(_padC.x - _padR, _padC.y - _padR, 2 * _padR, 2 * _padR));
+              struct { CGFloat dx, dy; int idx; } arrows[4] = {{0, -1, 0}, {0, 1, 1}, {-1, 0, 2}, {1, 0, 3}};
+              for (int i = 0; i < 4; i++) {
+                  CGFloat cx = _padC.x + arrows[i].dx * _padR * 0.62, cy = _padC.y + arrows[i].dy * _padR * 0.62;
+                  CGFloat a = _padKeys[arrows[i].idx] ? 0.65 : 0.25, s = _padR * 0.2;
+                  CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:1 alpha:a].CGColor);
+                  CGContextBeginPath(c);
+                  if (arrows[i].dy) {
+                      CGContextMoveToPoint(c, cx, cy + arrows[i].dy * s);
+                      CGContextAddLineToPoint(c, cx - s, cy - arrows[i].dy * s);
+                      CGContextAddLineToPoint(c, cx + s, cy - arrows[i].dy * s);
+                  } else {
+                      CGContextMoveToPoint(c, cx + arrows[i].dx * s, cy);
+                      CGContextAddLineToPoint(c, cx - arrows[i].dx * s, cy - s);
+                      CGContextAddLineToPoint(c, cx - arrows[i].dx * s, cy + s);
+                  }
+                  CGContextClosePath(c);
+                  CGContextFillPath(c);
+              }
+
+              for (int i = 0; i < B_COUNT; i++) {
+                  if (_b[i].extra && !_more) continue;
+                  BOOL on = (_mask >> i) & 1 || (i == B_MORE && _more);
+                  UIColor *fill = [UIColor colorWithWhite:1 alpha:on ? 0.45 : 0.16];
+                  CGContextSetFillColorWithColor(c, fill.CGColor);
+                  CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:1 alpha:0.4].CGColor);
+                  CGRect r = _b[i].r;
+                  UIBezierPath *p = _b[i].round ? [UIBezierPath bezierPathWithOvalInRect:r]
+                                                : [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:6];
+                  [p fill];
+                  p.lineWidth = 1.5;
+                  [p stroke];
+                  NSString *s = [NSString stringWithUTF8String:_b[i].label];
+                  CGRect tr = CGRectMake(r.origin.x, r.origin.y + (r.size.height - 14) / 2, r.size.width, 14);
+                  [s drawInRect:tr withAttributes:attr];
+              }
+          }
+
+          // --- input -------------------------------------------------------------------------------------
+
+          - (void)setKey:(int)sc down:(BOOL)down
+          {
+              if (sc <= 0 || sc >= 128 || _down[sc] == down) return;
+              _down[sc] = down;
+              _since[sc] = CACurrentMediaTime();
+              ios_key(sc, KeyAscii(sc), down);
+          }
+
+          - (void)refresh:(NSSet *)touches
+          {
+              uint32_t mask = 0;
+              uint8_t pad[4] = {0, 0, 0, 0};
+              for (UITouch *t in [touches allObjects]) {
+                  if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) continue;
+                  CGPoint p = [t locationInView:self];
+                  BOOL hit = NO;
+                  for (int i = 0; i < B_COUNT; i++) {
+                      if (_b[i].extra && !_more) continue;
+                      CGRect r = CGRectInset(_b[i].r, -4, -4);
+                      if (CGRectContainsPoint(r, p)) { mask |= 1u << i; hit = YES; break; }
+                  }
+                  if (hit) continue;
+                  CGFloat dx = p.x - _padC.x, dy = p.y - _padC.y;
+                  if (dx * dx + dy * dy < _padR * _padR * 2.0) {
+                      CGFloat dead = _padR * 0.22;
+                      // Within ~60 degrees of an axis the axis wins; the diagonal needs both components.
+                      if (dy < -dead && fabs(dx) < fabs(dy) * 2.4) pad[0] = 1;
+                      if (dy > dead && fabs(dx) < fabs(dy) * 2.4) pad[1] = 1;
+                      if (dx < -dead && fabs(dy) < fabs(dx) * 2.4) pad[2] = 1;
+                      if (dx > dead && fabs(dy) < fabs(dx) * 2.4) pad[3] = 1;
+                  }
+              }
+              uint32_t pressedNow = mask & ~_mask;
+              _mask = mask;
+              memcpy(_padKeys, pad, 4);
+
+              // Held keys = union over all pressed key buttons + the pad.
+              uint8_t want[128] = {0};
+              for (int i = 0; i < B_COUNT; i++) {
+                  if (!((mask >> i) & 1) || _b[i].kind != K_KEY) continue;
+                  want[_b[i].sc0] = 1;
+                  if (_b[i].sc1) want[_b[i].sc1] = 1;
+              }
+              want[kUp] |= pad[0]; want[kDown] |= pad[1]; want[kLeft] |= pad[2]; want[kRight] |= pad[3];
+              for (int sc = 1; sc < 128; sc++) {
+                  if (want[sc] != _down[sc]) [self setKey:sc down:want[sc]];
+              }
+
+              if (pressedNow & (1u << B_MORE)) _more = !_more;
+              if ((pressedNow & (1u << B_KBD)) && self.onKeyboard) self.onKeyboard();
+              [self setNeedsDisplay];
+          }
+
+          // Arrow keys repeat into the BIOS key buffer (menus), like held keys on the desktop.
+          - (void)repeatTick
+          {
+              CFTimeInterval now = CACurrentMediaTime();
+              const int arrows[4] = {kUp, kDown, kLeft, kRight};
+              for (int i = 0; i < 4; i++) {
+                  int sc = arrows[i];
+                  if (_down[sc] && now - _since[sc] > 0.35) {
+                      ios_key(sc, 0, 1);
+                  }
+              }
+          }
+
+          - (void)touchesBegan:(NSSet *)t withEvent:(UIEvent *)e { [self refresh:[e touchesForView:self]]; }
+          - (void)touchesMoved:(NSSet *)t withEvent:(UIEvent *)e { [self refresh:[e touchesForView:self]]; }
+          - (void)touchesEnded:(NSSet *)t withEvent:(UIEvent *)e { [self refresh:[e touchesForView:self]]; }
+          - (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { [self refresh:[e touchesForView:self]]; }
+
+          - (void)releaseAll
+          {
+              memset(_down, 0, sizeof _down);
+              _mask = 0;
+              memset(_padKeys, 0, sizeof _padKeys);
+              ios_release_all_keys();
+              [self setNeedsDisplay];
+          }
+
+          @end
+
+          // ------------------------------------------------------------------------------------------------
+          // View controller: GL view + overlay + hidden text field for the system keyboard
+          // ------------------------------------------------------------------------------------------------
+          @interface KeenGLView : UIView
+          @end
+          @implementation KeenGLView
+          + (Class)layerClass { return [CAEAGLLayer class]; }
+          @end
+
+          static void TapKey(int ascii)
+          {
+              int shift = 0;
+              int sc = ios_ascii_to_xt(ascii, &shift);
+              if (!sc) return;
+              ios_key(sc, ascii, 1);
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                  ios_key(sc, 0, 0);
+              });
+          }
+
+          @interface KeenViewController : UIViewController <UITextFieldDelegate>
+          @property (nonatomic, strong) KeenOverlay *overlay;
+          @property (nonatomic, strong) UITextField *field;
+          @property (nonatomic, assign) BOOL started;
+          @end
+
+          @implementation KeenViewController
+
+          - (void)loadView
+          {
+              KeenGLView *v = [[KeenGLView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              v.backgroundColor = [UIColor blackColor];
+              v.multipleTouchEnabled = YES;
+              v.contentScaleFactor = [UIScreen mainScreen].scale;
+              CAEAGLLayer *l = (CAEAGLLayer *)v.layer;
+              l.opaque = YES;
+              l.contentsScale = [UIScreen mainScreen].scale;
+              l.drawableProperties = @{kEAGLDrawablePropertyRetainedBacking: @NO,
+                                       kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8};
+              self.view = v;
+
+              self.overlay = [[KeenOverlay alloc] initWithFrame:v.bounds];
+              self.overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+              __weak KeenViewController *ws = self;
+              self.overlay.onKeyboard = ^{
+                  KeenViewController *s = ws;
+                  if (s.field.isFirstResponder) [s.field resignFirstResponder];
+                  else [s.field becomeFirstResponder];
+              };
+              [v addSubview:self.overlay];
+
+              self.field = [[UITextField alloc] initWithFrame:CGRectMake(-200, -200, 10, 10)];
+              self.field.delegate = self;
+              self.field.autocorrectionType = UITextAutocorrectionTypeNo;
+              self.field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+              self.field.spellCheckingType = UITextSpellCheckingTypeNo;
+              self.field.returnKeyType = UIReturnKeyDone;
+              [v addSubview:self.field];
+          }
+
+          - (BOOL)textField:(UITextField *)tf shouldChangeCharactersInRange:(NSRange)r replacementString:(NSString *)s
+          {
+              if (s.length == 0) { TapKey(8); return NO; }
+              for (NSUInteger i = 0; i < s.length; i++) {
+                  unichar ch = [s characterAtIndex:i];
+                  if (ch < 128) TapKey(ch);
+              }
+              return NO;
+          }
+
+          - (BOOL)textFieldShouldReturn:(UITextField *)tf { TapKey(13); return NO; }
+
+          - (void)viewDidLayoutSubviews
+          {
+              [super viewDidLayoutSubviews];
+              g_layer = (CAEAGLLayer *)self.view.layer;
+              __sync_fetch_and_add(&g_layout_gen, 1);
+          }
+
+          - (void)viewDidAppear:(BOOL)animated
+          {
+              [super viewDidAppear:animated];
+              if (self.started) return;
+              self.started = YES;
+              g_layer = (CAEAGLLayer *)self.view.layer;
+              NSThread *th = [[NSThread alloc] initWithTarget:self selector:@selector(gameThread) object:nil];
+              th.stackSize = 4 * 1024 * 1024;
+              th.name = @"keen-game";
+              [th start];
+          }
+
+          - (void)gameThread
+          {
+              @autoreleasepool {
+                  char *argv[] = {"keen1", NULL};
+                  int rc = keen_main(1, argv);
+                  NSLog(@"keen: game exited (%d)", rc);
+                  exit(rc);
+              }
+          }
+
+          - (BOOL)prefersStatusBarHidden { return YES; }
+          - (BOOL)shouldAutorotate { return YES; }
+          - (NSUInteger)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+          - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationLandscapeRight; }
+
+          @end
+
+          // ------------------------------------------------------------------------------------------------
+          // App delegate: finds / prepares the game data, lifecycle
+          // ------------------------------------------------------------------------------------------------
+          static BOOL HasGame(NSString *dir)
+          {
+              NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
+              BOOL head = NO, exe = NO;
+              for (NSString *n in names) {
+                  NSString *l = [n lowercaseString];
+                  if ([l isEqualToString:@"egahead.ck1"]) head = YES;
+                  if ([l isEqualToString:@"keen1.exe"]) exe = YES;
+              }
+              return head && exe;
+          }
+
+          // Order: Documents/keen1, Documents, bundled shareware data (copied to Documents/keen1 so that
+          // saves and high scores can be written).
+          static NSString *FindGameDir(void)
+          {
+              NSFileManager *fm = [NSFileManager defaultManager];
+              NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+              NSString *sub = [docs stringByAppendingPathComponent:@"keen1"];
+              [fm createDirectoryAtPath:sub withIntermediateDirectories:YES attributes:nil error:nil];
+              if (HasGame(sub)) return sub;
+              if (HasGame(docs)) return docs;
+              NSString *bundled = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"data"];
+              if (HasGame(bundled)) {
+                  for (NSString *n in [fm contentsOfDirectoryAtPath:bundled error:nil]) {
+                      NSString *dst = [sub stringByAppendingPathComponent:n];
+                      if (![fm fileExistsAtPath:dst])
+                          [fm copyItemAtPath:[bundled stringByAppendingPathComponent:n] toPath:dst error:nil];
+                  }
+                  if (HasGame(sub)) return sub;
+              }
+              return nil;
+          }
+
+          @interface KeenAppDelegate : UIResponder <UIApplicationDelegate, UIAlertViewDelegate>
+          @property (strong, nonatomic) UIWindow *window;
+          @end
+
+          @implementation KeenAppDelegate
+
+          - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts
+          {
+              app.idleTimerDisabled = YES;
+              self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              self.window.backgroundColor = [UIColor blackColor];
+
+              NSString *dir = FindGameDir();
+              if (!dir) {
+                  UIViewController *vc = [[UIViewController alloc] init];
+                  vc.view.backgroundColor = [UIColor blackColor];
+                  self.window.rootViewController = vc;
+                  [self.window makeKeyAndVisible];
+                  UIAlertView *a = [[UIAlertView alloc] initWithTitle:@"Commander Keen 1: game files missing"
+                      message:@"Copy KEEN1.EXE, EGAHEAD.CK1, EGALATCH.CK1, EGASPRIT.CK1, LEVEL*.CK1, SOUNDS.CK1 ... "
+                               "into the app's Documents/keen1 folder (iTunes File Sharing, Filza or iFile), then start the app again."
+                      delegate:self cancelButtonTitle:@"Quit" otherButtonTitles:nil];
+                  [a show];
+                  return YES;
+              }
+              setenv("KEEN1_DATA", [dir fileSystemRepresentation], 1);
+
+              self.window.rootViewController = [[KeenViewController alloc] init];
+              [self.window makeKeyAndVisible];
+
+              [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+                  object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                      NSUInteger type = [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+                      Audio_SetSuspended(type == AVAudioSessionInterruptionTypeBegan);
+                  }];
+              return YES;
+          }
+
+          - (void)alertView:(UIAlertView *)a clickedButtonAtIndex:(NSInteger)i { exit(0); }
+
+          - (void)applicationWillResignActive:(UIApplication *)app
+          {
+              g_resign_time = CACurrentMediaTime();
+              ios_release_all_keys();
+              Audio_SetSuspended(YES);
+              Host_SetActive(NO);
+          }
+
+          - (void)applicationDidBecomeActive:(UIApplication *)app
+          {
+              if (g_resign_time > 0) {
+                  // Do not let the game's tick counter jump by the time spent in the background.
+                  ios_time_skip((uint64_t)((CACurrentMediaTime() - g_resign_time) * 1e9));
+                  g_resign_time = 0;
+              }
+              Audio_SetSuspended(NO);
+              Host_SetActive(YES);
+          }
+
+          @end
+
+          int main(int argc, char *argv[])
+          {
+              @autoreleasepool {
+                  return UIApplicationMain(argc, argv, nil, NSStringFromClass([KeenAppDelegate class]));
+              }
+          }
+          KEEN_EOF
+          chmod +x ios/tools/prepare.sh
+
+      - name: Prepare game sources
+        working-directory: ${{ env.KEEN_ROOT }}
+        run: sh ios/tools/prepare.sh
+
+      - name: Build .deb + .app via Theos
+        working-directory: ${{ env.KEEN_ROOT }}/ios
+        env:
+          FINALPACKAGE: "1"
+        run: |
+          make package FINALPACKAGE=1 -j"$(nproc)"
+          ls -la packages
+
+      - name: Verify deployment target is iOS 7.0
+        working-directory: ${{ env.KEEN_ROOT }}/ios
+        run: |
+          export PATH="$THEOS/toolchain/linux/iphone/bin:$PATH"
+          BIN="$(find .theos -type f -name KeenIOS7 | head -n1)"
+          OT="$(command -v llvm-otool || command -v otool || true)"
+          [ -n "$OT" ] || { echo "no otool; skipping"; exit 0; }
+          "$OT" -l "$BIN" > /tmp/lc.txt
+          grep -q LC_VERSION_MIN_IPHONEOS /tmp/lc.txt || { echo "missing LC_VERSION_MIN_IPHONEOS"; exit 1; }
+          if grep -q LC_BUILD_VERSION /tmp/lc.txt; then echo "LC_BUILD_VERSION: old dyld cannot load it"; exit 1; fi
+          grep -A3 LC_VERSION_MIN_IPHONEOS /tmp/lc.txt | grep -q "version 7.0" || { echo "deployment target is not 7.0"; exit 1; }
+
+      - name: Pack .ipa
+        working-directory: ${{ env.KEEN_ROOT }}/ios
+        run: |
+          APP_DIR="$(find .theos -type d -name 'KeenIOS7.app' | head -n1)"
+          rm -rf ipa_build && mkdir -p ipa_build/Payload
+          cp -a "$APP_DIR" ipa_build/Payload/
+          (cd ipa_build && zip -rq ../packages/Keen1-iOS7-armv7.ipa Payload)
+          ls -la packages
+
+      - name: Upload .ipa + .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: Keen1-iOS7-armv7
+          path: |
+            ${{ env.KEEN_ROOT }}/ios/packages/*.ipa
+            ${{ env.KEEN_ROOT }}/ios/packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
