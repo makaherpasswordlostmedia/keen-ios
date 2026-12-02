@@ -184,6 +184,7 @@ jobs:
           #include <stdlib.h>
           #include <string.h>
           #include <time.h>
+          #include <sys/time.h>
           #ifdef __APPLE__
           #include <mach/mach_time.h>
           #endif
@@ -474,6 +475,7 @@ jobs:
           #include <pthread.h>
           #include <unistd.h>
           #include <time.h>
+          #include <sys/time.h>
           #include <string.h>
           #include <stdlib.h>
           #include "ios_bridge.h"
@@ -506,9 +508,12 @@ jobs:
               if (!active) {
                   // Wait (max 300 ms) until the game thread has left its GL section: GL calls in the
                   // background kill the app on iOS.
+                  // clock_gettime does not exist before iOS 10: use gettimeofday.
+                  struct timeval tv;
                   struct timespec ts;
-                  clock_gettime(CLOCK_REALTIME, &ts);
-                  ts.tv_nsec += 300 * 1000000;
+                  gettimeofday(&tv, NULL);
+                  ts.tv_sec = tv.tv_sec;
+                  ts.tv_nsec = tv.tv_usec * 1000 + 300 * 1000000;
                   if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
                   while (g_in_gl) {
                       if (pthread_cond_timedwait(&g_cond, &g_lock, &ts) != 0)
